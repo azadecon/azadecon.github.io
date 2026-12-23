@@ -1,6 +1,6 @@
 project:
   type: website
-  output-dir: _site
+  output-dir: docs
 
 website:
   title: "azadecon"
@@ -10,6 +10,8 @@ website:
         text: Home
       - href: demo-webR.qmd
         text: webR Demo
+      - href: remove-bg/index.html
+        text: BG Remover
     right:
       - href: https://github.com/azadecon/azadecon.github.io
         text: Source
