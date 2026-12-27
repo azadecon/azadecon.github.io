@@ -413,12 +413,14 @@ footer a:hover { color: var(--text); }
 
 const STATION = "42387";
 
-// Local dev (Flask server): leave as "".
-// GitHub Pages: set to your deployed Worker URL, e.g.:
-//   "https://imd-proxy.YOUR-NAME.workers.dev"
-const API_BASE = (() => {
+// Data is fetched every 30 min by a GitHub Actions cron job and committed as a
+// static file — no CORS, no backend, works forever for free.
+// Local dev uses the Flask server at the same origin instead.
+const DATA_URL = (() => {
   const h = window.location.hostname;
-  return (h === "localhost" || h === "127.0.0.1") ? "" : "https://imd-proxy.a-z143xx.workers.dev";
+  return (h === "localhost" || h === "127.0.0.1")
+    ? `/api/weather/${STATION}`
+    : `/data/${STATION}.json`;
 })();
 const ICON_FB = "https://city.imd.gov.in/img/204.gif";
 const DAYS_S  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -615,7 +617,7 @@ async function reload() {
   document.getElementById("error").style.display   = "none";
 
   try {
-    const res = await fetch(`${API_BASE}/api/weather/${STATION}`);
+    const res = await fetch(DATA_URL);
     if (!res.ok) throw new Error(`${res.status} — ${res.statusText}`);
     render(await res.json());
     document.getElementById("loading").style.display = "none";
