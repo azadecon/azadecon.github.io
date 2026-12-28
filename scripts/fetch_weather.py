@@ -81,12 +81,19 @@ def parse(payload):
 
 
 def main(station_id, out_path):
-    r = requests.post(
-        URL, files={"ID": (None, str(station_id))},
-        headers=HEADERS, timeout=60,
-    )
-    r.raise_for_status()
-    data = parse(r.json())
+    try:
+        r = requests.post(
+            URL, files={"ID": (None, str(station_id))},
+            headers=HEADERS, timeout=60,
+        )
+        r.raise_for_status()
+        data = parse(r.json())
+    except requests.exceptions.Timeout:
+        print(f"WARNING: IMD timed out for {station_id} — keeping existing data", flush=True)
+        sys.exit(0)
+    except requests.exceptions.RequestException as e:
+        print(f"WARNING: IMD fetch failed for {station_id}: {e} — keeping existing data", flush=True)
+        sys.exit(0)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     print(f"Written {out_path}  ({len(json.dumps(data))} bytes)")

@@ -340,7 +340,7 @@ footer a:hover { color: var(--text); }
 
         <div class="stats">
           <div class="s">
-            <div class="s-label">Forecast</div>
+            <div class="s-label">High</div>
             <div class="s-val hi" id="s-hi">—</div>
           </div>
           <div class="s">
@@ -348,7 +348,7 @@ footer a:hover { color: var(--text); }
             <div class="s-val lo" id="s-lo">—</div>
           </div>
           <div class="s">
-            <div class="s-label">Observed</div>
+            <div class="s-label">Wind</div>
             <div class="s-val" id="s-obs">—</div>
           </div>
           <div class="s">
@@ -398,9 +398,9 @@ footer a:hover { color: var(--text); }
     <footer>
       <span id="updated"></span>
       <span>
-        Station 42387 &nbsp;·&nbsp;
-        <a href="https://city.imd.gov.in/responsive/" target="_blank" rel="noopener">
-          India Meteorological Department
+        Muzaffarpur, Bihar &nbsp;·&nbsp;
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener">
+          Open-Meteo
         </a>
       </span>
     </footer>
@@ -411,39 +411,111 @@ footer a:hover { color: var(--text); }
 <script>
 "use strict";
 
-const STATION = "42387";
+// Open-Meteo: free, CORS-open, no API key — Muzaffarpur, Bihar
+const LAT = 26.12, LON = 85.36;
+const OM_URL = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}`
+  + `&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m`
+  + `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,sunrise,sunset`
+  + `&timezone=Asia%2FKolkata&past_days=30&forecast_days=7`;
 
-// Data is fetched every 30 min by a GitHub Actions cron job and committed as a
-// static file — no CORS, no backend, works forever for free.
-// Local dev uses the Flask server at the same origin instead.
-const DATA_URL = (() => {
-  const h = window.location.hostname;
-  return (h === "localhost" || h === "127.0.0.1")
-    ? `/api/weather/${STATION}`
-    : `/data/${STATION}.json`;
-})();
-const ICON_FB = "https://city.imd.gov.in/img/204.gif";
-const DAYS_S  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-const MONTHS  = ["January","February","March","April","May","June",
-                 "July","August","September","October","November","December"];
+const DAYS_S   = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const MONTHS   = ["January","February","March","April","May","June",
+                  "July","August","September","October","November","December"];
+const MONTHS_S = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
 let _chart = null, _timer = null;
+
+// ── WMO weather code helpers ──────────────────────────────────────────────
+const WMO_TEXT = {
+  0:"Clear sky",1:"Mainly clear",2:"Partly cloudy",3:"Overcast",
+  45:"Foggy",48:"Icy fog",
+  51:"Light drizzle",53:"Drizzle",55:"Dense drizzle",
+  61:"Slight rain",63:"Moderate rain",65:"Heavy rain",
+  71:"Slight snow",73:"Moderate snow",75:"Heavy snow",77:"Snow grains",
+  80:"Slight showers",81:"Moderate showers",82:"Violent showers",
+  95:"Thunderstorm",96:"Thunderstorm w/ hail",99:"Thunderstorm w/ heavy hail",
+};
+function wmoText(c) { return WMO_TEXT[c] || `Conditions (${c})`; }
+function wmoIcon(c) {
+  if (c === 0) return "https://city.imd.gov.in/img/101.gif";
+  if (c <= 2)  return "https://city.imd.gov.in/img/103.gif";
+  if (c <= 48) return "https://city.imd.gov.in/img/204.gif";
+  if (c <= 55) return "https://city.imd.gov.in/img/301.gif";
+  if (c <= 67) return "https://city.imd.gov.in/img/302.gif";
+  if (c <= 82) return "https://city.imd.gov.in/img/305.gif";
+  if (c >= 95) return "https://city.imd.gov.in/img/401.gif";
+  return "https://city.imd.gov.in/img/204.gif";
+}
+
+// ── Open-Meteo → standard shape ──────────────────────────────────────────
+function adaptOpenMeteo(om) {
+  const todayISO = new Date().toLocaleString("sv", { timeZone: "Asia/Kolkata" }).slice(0, 10);
+  const ti = om.daily.time.findIndex(d => d >= todayISO);
+  const idx = ti >= 0 ? ti : 0;
+
+  const fmtLabel = iso => {
+    const [, m, d] = iso.split("-");
+    return `${parseInt(d)} ${MONTHS_S[parseInt(m) - 1]}`;
+  };
+  const fmtTime = iso => iso ? iso.slice(11, 16) : null;
+
+  const forecast = om.daily.time.slice(idx, idx + 7).map((date, i) => ({
+    date,
+    max_c: om.daily.temperature_2m_max[idx + i],
+    min_c: om.daily.temperature_2m_min[idx + i],
+    text:  wmoText(om.daily.weather_code[idx + i]),
+    icon:  wmoIcon(om.daily.weather_code[idx + i]),
+    rh_0830: null, rh_1730: null, warning: null, warning_color: null,
+  }));
+
+  const chart = om.daily.time.map((date, i) => ({
+    date,
+    label:        fmtLabel(date),
+    max:          i < idx ? om.daily.temperature_2m_max[i] : null,
+    min:          i < idx ? om.daily.temperature_2m_min[i] : null,
+    max_normal: null, min_normal: null,
+    max_forecast: i >= idx ? om.daily.temperature_2m_max[i] : null,
+    min_forecast: i >= idx ? om.daily.temperature_2m_min[i] : null,
+  }));
+
+  const cur = om.current;
+  return {
+    station: { id: "42387", name: "Muzaffarpur", lat: LAT, lon: LON },
+    date:    om.daily.time[idx],
+    updated: cur.time,
+    past_24h: {
+      current_c:   cur.temperature_2m,
+      wind_kmh:    cur.wind_speed_10m,
+      max_c:       om.daily.temperature_2m_max[idx],
+      min_c:       om.daily.temperature_2m_min[idx],
+      rainfall_mm: cur.precipitation,
+      rh_0830:     cur.relative_humidity_2m,
+      rh_1730:     null,
+    },
+    astro: {
+      sunrise:  fmtTime(om.daily.sunrise?.[idx]),
+      sunset:   fmtTime(om.daily.sunset?.[idx]),
+      moonrise: null, moonset: null,
+    },
+    forecast, chart, climate_url: null,
+  };
+}
 
 // ── temperature → accent color ────────────────────────────────────────────
 function accentFor(t) {
   if (t == null) return "#a0a9c0";
-  if (t < 10)   return "#74b9ff";   // cold — steel blue
-  if (t < 18)   return "#a29bfe";   // cool — lavender
-  if (t < 26)   return "#fdcb6e";   // comfortable — golden
-  if (t < 33)   return "#fd79a8";   // warm — coral pink
-  return "#ff7675";                  // hot — red
+  if (t < 10)   return "#74b9ff";
+  if (t < 18)   return "#a29bfe";
+  if (t < 26)   return "#fdcb6e";
+  if (t < 33)   return "#fd79a8";
+  return "#ff7675";
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────
-const dash = v  => v == null ? "—" : v;
-const r    = v  => v == null ? "—" : String(Math.round(v));
-const rh   = v  => v == null ? "—" : `${Math.round(v)}%`;
-const rain = v  => v == null ? "—" : `${v} mm`;
+const dash = v => v == null ? "—" : v;
+const r    = v => v == null ? "—" : String(Math.round(v));
+const rh   = v => v == null ? "—" : `${Math.round(v)}%`;
+const rain = v => v == null ? "—" : v === 0 ? "None" : `${v} mm`;
 
 function longDate(iso) {
   const d = new Date(iso + "T00:00:00");
@@ -453,6 +525,12 @@ function longDate(iso) {
 function shortDay(iso, i) {
   if (i === 0) return "Today";
   return DAYS_S[new Date(iso + "T00:00:00").getDay()];
+}
+function fmtUpdated(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.includes("T") ? iso : iso + "T00:00:00");
+  return `${d.getDate()} ${MONTHS_S[d.getMonth()]}, `
+    + `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")} IST`;
 }
 
 // ── live IST clock ────────────────────────────────────────────────────────
@@ -468,42 +546,35 @@ function startClock() {
 
 // ── render ────────────────────────────────────────────────────────────────
 function render(d) {
-  const fc0  = d.forecast[0] || {};
-  const p    = d.past_24h;
-  const a    = d.astro;
-  const col  = accentFor(fc0.max_c);
+  const fc0 = d.forecast[0] || {};
+  const p   = d.past_24h;
+  const a   = d.astro;
+  const col = accentFor(p.current_c ?? fc0.max_c);
 
   document.documentElement.style.setProperty("--accent", col);
 
-  // header
-  document.getElementById("place").textContent   = d.station.name;
+  document.getElementById("place").textContent    = d.station.name;
   document.getElementById("dateline").textContent = longDate(d.date);
 
-  // hero temp (today's forecast high)
-  document.getElementById("temp-num").textContent = r(fc0.max_c);
+  document.getElementById("temp-num").textContent  = r(p.current_c ?? fc0.max_c);
   document.getElementById("condition").textContent = fc0.text || "";
 
-  // hero icon
   const ico = document.getElementById("hero-icon");
-  ico.src     = fc0.icon || ICON_FB;
+  ico.src     = fc0.icon || "";
   ico.alt     = fc0.text || "";
   ico.onerror = () => ico.closest(".weather-icon").style.display = "none";
 
-  // stats
   document.getElementById("s-hi").textContent  = fc0.max_c  != null ? `${r(fc0.max_c)}°`  : "—";
   document.getElementById("s-lo").textContent  = fc0.min_c  != null ? `${r(fc0.min_c)}°`  : "—";
-  document.getElementById("s-obs").textContent = p.max_c    != null ? `${p.max_c}°`        : "—";
+  document.getElementById("s-obs").textContent = p.wind_kmh != null ? `${Math.round(p.wind_kmh)} km/h` : "—";
   document.getElementById("s-rain").textContent = rain(p.rainfall_mm);
-  document.getElementById("s-rh").textContent  = (p.rh_1730 || p.rh_0830)
-    ? `${rh(p.rh_1730)} / ${rh(p.rh_0830)}` : "—";
+  document.getElementById("s-rh").textContent   = rh(p.rh_1730 ?? p.rh_0830);
 
-  // astro
   document.getElementById("a-rise").textContent  = dash(a.sunrise);
   document.getElementById("a-set").textContent   = dash(a.sunset);
   document.getElementById("a-mrise").textContent = dash(a.moonrise);
   document.getElementById("a-mset").textContent  = dash(a.moonset);
 
-  // forecast cards
   const row = document.getElementById("fc-row");
   row.innerHTML = "";
   d.forecast.forEach((fc, i) => {
@@ -513,8 +584,8 @@ function render(d) {
     card.innerHTML = `
       <div class="fc-day">${shortDay(fc.date, i)}</div>
       <div class="fc-img">
-        <img src="${fc.icon || ICON_FB}" alt="${fc.text || ""}"
-             onerror="this.src='${ICON_FB}'">
+        <img src="${fc.icon}" alt="${fc.text || ""}"
+             onerror="this.closest('.fc-img').style.visibility='hidden'">
       </div>
       <div class="fc-temps">
         <span class="fhi">${r(fc.max_c)}°</span>
@@ -525,20 +596,17 @@ function render(d) {
     row.appendChild(card);
   });
 
-  // chart
   renderChart(d.chart, col);
 
-  // footer
   document.getElementById("updated").textContent =
-    `Updated ${d.updated || d.date} · auto-refreshes every 15 min`;
+    `Updated ${fmtUpdated(d.updated)} · refreshes every 15 min`;
 }
 
 function renderChart(cd, col) {
   if (_chart) { _chart.destroy(); _chart = null; }
 
-  // merge observed + forecast into one continuous high/low series
-  const hiData  = cd.map(d => ({ x: d.label, y: d.max     ?? d.max_forecast    ?? null }));
-  const loData  = cd.map(d => ({ x: d.label, y: d.min     ?? d.min_forecast    ?? null }));
+  const hiData  = cd.map(d => ({ x: d.label, y: d.max     ?? d.max_forecast ?? null }));
+  const loData  = cd.map(d => ({ x: d.label, y: d.min     ?? d.min_forecast ?? null }));
   const nrmData = cd.map(d => ({
     x: d.label,
     y: (d.max_normal != null && d.min_normal != null)
@@ -548,11 +616,8 @@ function renderChart(cd, col) {
 
   _chart = new ApexCharts(document.getElementById("chart"), {
     chart: {
-      type: "area",
-      height: 190,
-      background: "transparent",
-      toolbar: { show: false },
-      animations: { enabled: false },
+      type: "area", height: 190, background: "transparent",
+      toolbar: { show: false }, animations: { enabled: false },
       fontFamily: "inherit",
     },
     theme: { mode: "dark" },
@@ -562,26 +627,16 @@ function renderChart(cd, col) {
       { name: "Normal", data: nrmData },
     ],
     colors: ["#ff9f43", "#74b9ff", "rgba(255,255,255,0.22)"],
-    stroke: {
-      curve: "smooth",
-      width: [2, 2, 1],
-      dashArray: [0, 0, 5],
-    },
+    stroke: { curve: "smooth", width: [2, 2, 1], dashArray: [0, 0, 5] },
     fill: {
       type: ["gradient", "gradient", "none"],
-      gradient: {
-        shadeIntensity: 1,
-        opacityFrom: 0.22,
-        opacityTo:   0.02,
-        stops: [0, 95],
-      },
+      gradient: { shadeIntensity: 1, opacityFrom: 0.22, opacityTo: 0.02, stops: [0, 95] },
     },
     markers: { size: 0, hover: { size: 4 } },
     xaxis: {
       type: "category",
       labels: { style: { colors: "rgba(230,237,243,.35)", fontSize: "10px" } },
-      axisBorder: { show: false },
-      axisTicks: { show: false },
+      axisBorder: { show: false }, axisTicks: { show: false },
     },
     yaxis: {
       labels: {
@@ -590,19 +645,16 @@ function renderChart(cd, col) {
       },
     },
     grid: {
-      borderColor: "rgba(255,255,255,.05)",
-      strokeDashArray: 4,
+      borderColor: "rgba(255,255,255,.05)", strokeDashArray: 4,
       padding: { left: 0, right: 0 },
     },
     tooltip: {
-      theme: "dark",
-      shared: true,
+      theme: "dark", shared: true,
       y: { formatter: v => v != null ? `${v}°C` : "—" },
     },
     legend: { show: false },
     noData: { text: "No data", style: { color: "rgba(255,255,255,.3)" } },
   });
-
   _chart.render();
 }
 
@@ -617,9 +669,9 @@ async function reload() {
   document.getElementById("error").style.display   = "none";
 
   try {
-    const res = await fetch(DATA_URL);
+    const res = await fetch(OM_URL);
     if (!res.ok) throw new Error(`${res.status} — ${res.statusText}`);
-    render(await res.json());
+    render(adaptOpenMeteo(await res.json()));
     document.getElementById("loading").style.display = "none";
     document.getElementById("main").style.display    = "block";
   } catch (e) {
